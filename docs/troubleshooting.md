@@ -119,9 +119,22 @@ delete it with `qm destroy <vmid> --purge`. The thread's next message creates a 
 ## Disk fills up
 
 Every hibernated orb keeps a state file as large as its RAM, and every project snapshot
-is a full copy. Run `amp-orbs-pve gc` to see what cleanup would remove. Archive or
-delete old threads, which pauses or deletes their orbs, or set `ORB_PAUSE=shutdown` to
-stop saving RAM.
+is a full copy. Run `amp-orbs-pve gc` to see what cleanup would remove. Archiving a
+thread only pauses its orb; deleting the thread deletes it. Turn on **Idle Orb Cleanup**
+in the provider's **Edit** dialog in Amp to delete the orbs of inactive threads, or set
+`ORB_PAUSE=shutdown` to stop saving RAM.
+
+## The provider log says another provider is connected
+
+Amp expects one `amp orb provider` per token. Without a terminal, a new one logs the
+other provider and waits for it to stop. If the other one runs elsewhere, such as a test
+run in a terminal or against another Proxmox host or pool, it takes a share of the jobs
+and starts orbs this pool does not have. Stop it.
+
+## `orb type … is not in ORB_TYPES`
+
+The thread picked an orb type that `ORB_TYPES` in `provider.env` gives no size. Add it
+(`name=vCPUs:MB`) and run `systemctl restart amp-orb-provider`.
 
 ## Reporting bugs
 

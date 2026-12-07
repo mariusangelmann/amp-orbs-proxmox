@@ -109,6 +109,24 @@ class DispatchTest(unittest.TestCase):
                 config = self.orbs()[f"orb-amp-t-{i}"]["config"]
                 self.assertEqual((config["memory"], config["balloon"]), (memory, balloon))
 
+    def test_orb_type_picks_the_size_of_new_orbs(self):
+        types = {"ORB_TYPES": "small=2:4096, large=8:16384", "ORB_MEMORY_MB": "8192"}
+        result = self.dispatch("spawn", orb_id="amp-T-1", ORB_TYPE="large", **types)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        config = self.orbs()["orb-amp-t-1"]["config"]
+        self.assertEqual((config["cores"], config["memory"], config["balloon"]), (8, 16384, 16384))
+
+        # A type the provider has no size for is refused, not given the default.
+        result = self.dispatch("spawn", orb_id="amp-T-2", ORB_TYPE="gpu", **types)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("'gpu' is not in ORB_TYPES", result.stdout)
+        self.assertNotIn("orb-amp-t-2", self.orbs())
+
+        # Without ORB_TYPES, types get the default size.
+        result = self.dispatch("spawn", orb_id="amp-T-3", ORB_TYPE="large", ORB_MEMORY_MB="8192")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.orbs()["orb-amp-t-3"]["config"]["memory"], 8192)
+
     def test_values_that_could_add_env_lines_are_refused(self):
         result = self.dispatch("spawn", AMP_URL="https://ampcode.com\nLD_PRELOAD=/tmp/x.so")
         self.assertNotEqual(result.returncode, 0)

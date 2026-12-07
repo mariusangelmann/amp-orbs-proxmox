@@ -93,6 +93,14 @@ class Config:
         self.cores = env.get("ORB_CORES") or None
         self.memory_mb = env.get("ORB_MEMORY_MB") or None
         self.balloon_mb = env.get("ORB_BALLOON_MB") or None
+        # Sizes for the orb types set on the provider in Amp, which arrive as
+        # ORB_TYPE: "small=2:4096,large=8:16384" (name=cores:memory MB).
+        self.types = {}
+        for item in filter(None, (s.strip() for s in env.get("ORB_TYPES", "").split(","))):
+            match = re.fullmatch(r"([^=\s]+)=(\d+):(\d+)", item)
+            if not match:
+                raise SystemExit(f"ORB_TYPES entry {item!r} is not name=cores:memory_mb")
+            self.types[match[1]] = (match[2], match[3])
         self.max_running = int(env.get("ORB_MAX_RUNNING", "0"))
         # Set by install.sh for the isolated network: refuse orbs unless the
         # host reports its orb firewall rules loaded since its last boot.
@@ -427,6 +435,20 @@ class Orbs:
     def is_hibernated(self, vm):
         return vm.get("lock") == "suspended"
 
+    def size(self, orb_type):
+        """(cores, memory MB) for a new orb; None keeps the template's value."""
+        if not orb_type:
+            return self.cfg.cores, self.cfg.memory_mb
+        if not self.cfg.types:
+            log(f"orb type {orb_type!r} has no size in ORB_TYPES; using the default size")
+            return self.cfg.cores, self.cfg.memory_mb
+        if orb_type not in self.cfg.types:
+            raise RuntimeError(
+                f"orb type {orb_type!r} is not in ORB_TYPES ({', '.join(self.cfg.types)}); "
+                "add it to /etc/amp-orbs-pve/provider.env"
+            )
+        return self.cfg.types[orb_type]
+
     # Operations ------------------------------------------------------------
 
     def spawn(self, env):
@@ -444,6 +466,7 @@ class Orbs:
                         f"{len(running)} orbs are running (ORB_MAX_RUNNING={self.cfg.max_running}); "
                         "pause or archive a thread and try again"
                     )
+            cores, memory = self.size(env.get("ORB_TYPE"))
             source = None
             snapshot_id = env.get("ORB_SNAPSHOT_ID")
             if snapshot_id:
@@ -464,13 +487,10 @@ class Orbs:
             # `amp orb bootstrap` sizes the orb's workload cgroup from the RAM
             # the guest sees at that moment. So unless ORB_BALLOON_MB asks for
             # ballooning, give the orb all of its RAM from boot.
-            memory = self.cfg.memory_mb or self.api.get(f"{self.vm_path(vm)}/config")["memory"]
-            self.api.put(
-                f"{self.vm_path(vm)}/config",
-                cores=self.cfg.cores,
-                memory=self.cfg.memory_mb,
-                balloon=self.cfg.balloon_mb or memory,
-            )
+            set_memory = memory
+            memory = int(memory or self.api.get(f"{self.vm_path(vm)}/config")["memory"])
+            balloon = min(int(self.cfg.balloon_mb), memory) if self.cfg.balloon_mb else memory
+            self.api.put(f"{self.vm_path(vm)}/config", cores=cores, memory=set_memory, balloon=balloon)
             self.start(vm)
         else:
             if self.fields(vm).get("orb-id") != orb_id:
