@@ -11,6 +11,38 @@ amp-orbs-pve list
 
 Spawn output also appears in the thread's setup log in Amp.
 
+## The provider container stops
+
+The container's `amp orb provider` service restarts itself after any exit, so a stopped
+container means something outside the service stopped it. On the host, find out what:
+
+```sh
+ct=$(pct list | awk '/amp-orb-provider/ {print $1}')
+pct config "$ct" | grep -E '^(memory|swap|onboot):'
+journalctl -b -1 -k | grep -iE 'out of memory|oom' | tail      # also the current boot: -b 0
+journalctl -u "pve-container@$ct" --since -7d | tail -n 50
+pvenode task list --vmid "$ct" --limit 20                      # vzstop, vzshutdown, vzdump
+pct exec "$ct" -- journalctl -b -1 -n 50                       # the container's last boot
+```
+
+Containers created by earlier versions had 512 MB. `amp orb provider` grows past that,
+so the kernel kills it again and again (systemd restarts it each time) and eventually
+kills the container's own systemd, PID 1, which stops the container. The host's kernel
+log then shows an OOM kill of `systemd` in the container's cgroup a second or two before
+the stop, and the container's task log shows no stop task.
+
+Rerun `host/create-provider-ct.sh` to raise the container to 2 GB of memory and 1 GB of
+swap (set `CT_MEMORY` and `CT_SWAP` for other sizes), or do it by hand and start it:
+
+```sh
+pct set "$ct" --memory 2048 --swap 1024 && pct start "$ct"
+```
+
+Then watch the provider's memory for a few days with
+`pct exec "$ct" -- systemctl show amp-orb-provider -p MemoryCurrent`. If it levels off,
+the container is big enough; if it keeps climbing, the Amp CLI leaks memory, so
+[report it](https://ampcode.com/docs/support/reporting-bugs) with the numbers.
+
 ## `refusing to run orbs on node …: kernel … is older than 7.0.14-24-pve`
 
 The node's **running** kernel is affected by CVE-2026-99999, a KVM escape. Install

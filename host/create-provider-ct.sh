@@ -17,6 +17,11 @@ PROVIDER_BRIDGE=${PROVIDER_BRIDGE:-vmbr0}
 PROVIDER_VLAN=${PROVIDER_VLAN:-}
 PROVIDER_IP=${PROVIDER_IP:-dhcp}     # or CIDR, e.g. 192.0.2.20/24 (then set PROVIDER_GW)
 PROVIDER_GW=${PROVIDER_GW:-}
+# `amp orb provider` grows to more than 512 MB; with that limit the kernel
+# kept killing it and eventually the container's init, which stops the
+# container. Existing containers with less are raised on rerun.
+CT_MEMORY=${CT_MEMORY:-2048}
+CT_SWAP=${CT_SWAP:-1024}
 POOL=${POOL:-amp-orbs}
 TOKEN_FILE=${TOKEN_FILE:-/root/.amp-orbs-pve-token}
 PVE_API_URL=${PVE_API_URL:-}         # default: this host's address on PROVIDER_BRIDGE
@@ -68,9 +73,19 @@ if [ -z "$CT_ID" ] || ! pct status "$CT_ID" >/dev/null 2>&1; then
 	[ -n "$PROVIDER_VLAN" ] && net="$net,tag=$PROVIDER_VLAN"
 	log "Creating container $CT_ID ($CT_HOSTNAME) on $CT_STORAGE"
 	pct create "$CT_ID" "$TEMPLATE_STORAGE:vztmpl/$tmpl" --hostname "$CT_HOSTNAME" \
-		--cores 1 --memory 512 --swap 512 --rootfs "$CT_STORAGE:4" --net0 "$net" \
+		--cores 1 --memory "$CT_MEMORY" --swap "$CT_SWAP" --rootfs "$CT_STORAGE:4" --net0 "$net" \
 		--unprivileged 1 --features nesting=1 --onboot 1 \
 		--description "Runs amp orb provider for the $POOL pool (amp-orbs-proxmox)"
+else
+	ct_conf=$(pct config "$CT_ID")
+	ct_memory=$(sed -n 's/^memory: //p' <<<"$ct_conf")
+	ct_swap=$(sed -n 's/^swap: //p' <<<"$ct_conf")
+	if [ "${ct_memory:-512}" -lt "$CT_MEMORY" ] || [ "${ct_swap:-512}" -lt "$CT_SWAP" ]; then
+		log "Raising container $CT_ID to $CT_MEMORY MB of memory and $CT_SWAP MB of swap"
+		# Applies to a running container too.
+		pct set "$CT_ID" --memory "$((ct_memory > CT_MEMORY ? ct_memory : CT_MEMORY))" \
+			--swap "$((ct_swap > CT_SWAP ? ct_swap : CT_SWAP))"
+	fi
 fi
 
 pct status "$CT_ID" | grep -q running || pct start "$CT_ID"

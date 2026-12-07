@@ -108,7 +108,7 @@ status is more than 2 days old, that is reported too.
       ([`host/setup-access.sh`](host/setup-access.sh));
    4. builds the base template from Amp's orb image inside a throwaway VM, which takes
       a few minutes ([`host/build-template.sh`](host/build-template.sh));
-   5. creates a small Debian container (1 vCPU, 512 MB) that runs `amp orb provider` as a
+   5. creates a small Debian container (1 vCPU, 2 GB) that runs `amp orb provider` as a
       systemd service and verifies its API access
       ([`host/create-provider-ct.sh`](host/create-provider-ct.sh)).
 
