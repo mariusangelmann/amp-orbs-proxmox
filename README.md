@@ -155,7 +155,7 @@ and `ORB_MEMORY_MB`). All provider settings are in
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ORB_PAUSE` | `hibernate` | `shutdown` saves the RAM-sized state file per paused orb, but processes stop on pause. |
+| `ORB_PAUSE` | `hibernate` | `shutdown` saves the RAM-sized state file per paused orb, but processes stop on pause. `hibernate` also shuts down when the RAM may not fit on the disk. |
 | `ORB_CLONE` | `linked` | `full` copies the whole disk for each orb: slower, but independent of the template. |
 | `ORB_REQUIRE_FIREWALL` | `1` when isolated | Refuse orbs unless the host reports its orb firewall active since boot. |
 | `ORB_MAX_RUNNING` | `0` (no limit) | Refuse new orbs while this many run, to protect the host's RAM. |

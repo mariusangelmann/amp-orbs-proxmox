@@ -11,6 +11,7 @@ Proxmox workers do.
 import itertools
 import json
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,6 +28,7 @@ class State:
         self.foreign_vmids = set()  # VMIDs that exist but are invisible to the token
         self.kernel = "7.0.14-24-pve"  # running kernel reported by /nodes/{node}/status
         self.free_gb = {"local": 500}  # storage: free GB
+        self.suspend_seconds = 0  # how long saving the RAM takes
         self.uptime = 3600  # seconds since the node booted
         self.pool_comment = "Amp orbs"  # host/host-status.sh writes the host status here
         self.task_ids = itertools.count(1)
@@ -88,6 +90,8 @@ def make_handler(state):
             assert path.startswith(prefix), path
             path = path[len(prefix):]
             try:
+                if path.endswith("/status/suspend"):
+                    time.sleep(state.suspend_seconds)
                 with state.lock:
                     data = route(state, method, path, one, params)
                 self._reply(200, data)
@@ -183,7 +187,7 @@ def route(state, method, path, p, raw):
         vm["config"].update({k: int(v) for k, v in p.items()})
         return None
     if method == "GET" and rest == "status/current":
-        qmp = "paused" if vm.get("paused") else vm["status"]
+        qmp = vm.get("qmp") or ("paused" if vm.get("paused") else vm["status"])
         return {"status": vm["status"], "qmpstatus": qmp, **({"lock": vm["lock"]} if vm["lock"] else {})}
     if method == "POST" and rest == "clone":
         def clone():
@@ -231,10 +235,16 @@ def route(state, method, path, p, raw):
             assert p.get("todisk") == "1", "dispatch should hibernate, not suspend to RAM"
             vm["status"] = "stopped"
             vm["lock"] = "suspended"
+            storage = p.get("statestorage", "local")
+            if storage in state.free_gb:
+                state.free_gb[storage] -= vm["config"]["memory"] / 1024
         return run(state, suspend)
     if method == "POST" and rest == "status/resume":
-        vm["paused"] = False
-        return task(state)
+        def resume():
+            check_lock()
+            vm["paused"] = False
+            vm["qmp"] = None
+        return run(state, resume)
     if method == "POST" and rest in ("status/shutdown", "status/stop"):
         def stop():
             check_lock()
