@@ -370,22 +370,54 @@ class Orbs:
 
     # VM lifecycle helpers --------------------------------------------------
 
-    def free_space(self, source):
-        """{storage: free GB} for the storages an orb cloned from source writes to."""
-        config = self.config(source)
+    def disk_storages(self, vm, config):
+        """The storages that hold the VM's disks."""
         disks = [
             value for key, value in config.items()
             if re.fullmatch(r"(scsi|virtio|sata|ide)\d+", key) and "media=cdrom" not in str(value)
         ]
         storages = {disk.split(":", 1)[0] for disk in disks}
+        if not storages:
+            raise RuntimeError(f"cannot tell which storage {vm['name']} ({vm['vmid']}) uses")
+        return storages
+
+    def free_gb(self, node, storage):
+        return self.api.get(f"/nodes/{node}/storage/{storage}/status")["avail"] / 2**30
+
+    def free_space(self, source):
+        """{storage: free GB} for the storages an orb cloned from source writes to."""
+        storages = self.disk_storages(source, self.config(source))
         if self.cfg.state_storage:
             storages.add(self.cfg.state_storage)
-        if not storages:
-            raise RuntimeError(f"cannot tell which storage {source['name']} ({source['vmid']}) uses")
-        return {
-            storage: self.api.get(f"/nodes/{source['node']}/storage/{storage}/status")["avail"] / 2**30
-            for storage in sorted(storages)
-        }
+        return {storage: self.free_gb(source["node"], storage) for storage in sorted(storages)}
+
+    def room_to_hibernate(self, vm):
+        """False if the VM's RAM may not fit on the storage that takes its state.
+
+        When a storage fills up while Proxmox saves the RAM, the VM stops with an
+        I/O error and keeps the 'suspending' lock, which only root can remove.
+        """
+        config = self.config(vm)
+        need = int(config["memory"]) / 1024 + HIBERNATE_SPARE_GB
+        try:
+            storages = {self.cfg.state_storage} if self.cfg.state_storage else self.disk_storages(vm, config)
+            free = {storage: self.free_gb(vm["node"], storage) for storage in sorted(storages)}
+        except (ApiError, RuntimeError) as err:
+            log(f"could not check the free space before hibernating: {err}")
+            return True
+        for storage, gb in free.items():
+            if gb < need:
+                log(f"storage {storage} has {gb:.1f} GB free, but hibernating may need {need:.1f} GB")
+                return False
+        return True
+
+    def ensure_not_stuck(self, vm, state):
+        if state.get("lock") == "suspending":
+            raise RuntimeError(
+                f"{vm['name']} ({vm['vmid']}) is still hibernating, or an earlier attempt failed, for "
+                "example because the disk was full. If it stays like this, free up space and run "
+                f"`qm unlock {vm['vmid']} && qm resume {vm['vmid']}` on the Proxmox host"
+            )
 
     def ensure_room(self, source):
         """Refuse a new orb that could fill the host's disk.
@@ -541,8 +573,10 @@ class Orbs:
                 raise RuntimeError(f"VM {vm['vmid']} is named {name} but belongs to another orb")
             self.ensure_safe_host(vm["node"])
             state = self.status(vm)
-            if state.get("status") == "running" and state.get("qmpstatus") == "paused":
-                # Suspended to RAM (for example by hand): resume in place.
+            self.ensure_not_stuck(vm, state)
+            if state.get("status") == "running" and state.get("qmpstatus") in ("paused", "io-error"):
+                # Suspended to RAM (for example by hand), or stopped by a write
+                # that failed because the disk was full: resume in place.
                 self.api.wait_task(self.api.post(f"{self.vm_path(vm)}/status/resume"))
             elif state.get("status") != "running":
                 log(f"{'resuming' if self.is_hibernated(vm) else 'starting'} {name} ({vm['vmid']})")
@@ -574,9 +608,10 @@ class Orbs:
             self.save_snapshot(vm, snapshot_id, env.get("ORB_IMAGE"))
             return
         state = self.status(vm)
+        self.ensure_not_stuck(vm, state)
         if state.get("status") != "running":
             log(f"{name} ({vm['vmid']}) is already {'hibernated' if self.is_hibernated(vm) else 'stopped'}")
-        elif self.cfg.pause_mode == "hibernate":
+        elif self.cfg.pause_mode == "hibernate" and self.room_to_hibernate(vm):
             log(f"hibernating {name} ({vm['vmid']})")
             self.hibernate(vm)
         else:
@@ -708,6 +743,7 @@ REQUIRED_POOL_PRIVS = {
 }
 
 HOST_STATUS_MAX_AGE = 2 * 86400
+HIBERNATE_SPARE_GB = 2  # left free for other guests while the RAM is saved
 
 # Written to /etc/ampcode/AGENTS.md in the orb, which Amp always loads.
 HOST_NOTICE = """## Host maintenance notice

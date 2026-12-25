@@ -181,6 +181,50 @@ class DispatchTest(unittest.TestCase):
         self.state.free_gb["state"] = 100
         self.assertEqual(self.dispatch("spawn", **limit).returncode, 0)
 
+    def test_pause_shuts_down_when_the_ram_may_not_fit_on_the_disk(self):
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        (orb,) = self.orbs().values()
+        self.state.free_gb["local"] = 5  # 4 GB RAM + 2 GB spare do not fit
+        result = self.dispatch("pause")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("storage local has 5.0 GB free", result.stdout)
+        self.assertEqual((orb["status"], orb["lock"]), ("stopped", None))
+
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        self.state.free_gb["local"] = 6
+        self.assertEqual(self.dispatch("pause").returncode, 0)
+        self.assertEqual(orb["lock"], "suspended")
+
+    def test_pause_checks_the_state_storage_and_hibernates_if_it_cannot(self):
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        (orb,) = self.orbs().values()
+        self.state.free_gb.update(local=1, state=50)
+        self.assertEqual(self.dispatch("pause", ORB_STATE_STORAGE="state").returncode, 0)
+        self.assertEqual(orb["lock"], "suspended")
+
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        result = self.dispatch("pause", ORB_STATE_STORAGE="unreadable")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("could not check the free space", result.stdout)
+        self.assertEqual(orb["lock"], "suspended")
+
+    def test_orb_stopped_by_a_full_disk_resumes_without_a_reboot(self):
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        (orb,) = self.orbs().values()
+        orb["qmp"] = "io-error"
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        self.assertEqual((orb["qmp"], orb["boots"]), (None, 1))
+
+    def test_stuck_hibernation_is_explained_and_left_alone(self):
+        self.assertEqual(self.dispatch("spawn").returncode, 0)
+        (orb,) = self.orbs().values()
+        orb.update(qmp="io-error", lock="suspending")
+        for operation in ("spawn", "pause"):
+            result = self.dispatch(operation)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"qm unlock {orb['vmid']} && qm resume {orb['vmid']}", result.stdout)
+        self.assertEqual((orb["status"], orb["lock"], orb["boots"]), ("running", "suspending", 1))
+
     def test_values_that_could_add_env_lines_are_refused(self):
         result = self.dispatch("spawn", AMP_URL="https://ampcode.com\nLD_PRELOAD=/tmp/x.so")
         self.assertNotEqual(result.returncode, 0)

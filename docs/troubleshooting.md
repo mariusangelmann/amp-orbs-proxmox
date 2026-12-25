@@ -128,6 +128,19 @@ To keep it from happening again, set `ORB_MIN_FREE_GB` and `ORB_MAX_TOTAL` in
 `provider.env`. New orbs are then refused with the reason in the provider log. Paused
 orbs still resume, because Idle Orb Cleanup has to resume an orb before it deletes it.
 
+## `VM is locked (suspending)`
+
+The disk filled up while Proxmox saved the orb's RAM. The orb is stopped with an I/O
+error, and its RAM is intact as long as you do not stop or reset the VM. Free up space,
+then run on the Proxmox host:
+
+```sh
+qm unlock <vmid> && qm resume <vmid>
+```
+
+The provider avoids this by shutting an orb down instead of hibernating it when its RAM
+may not fit. Its files stay, but its processes stop, as with `ORB_PAUSE=shutdown`.
+
 ## The provider log says another provider is connected
 
 Amp expects one `amp orb provider` per token. Without a terminal, a new one logs the

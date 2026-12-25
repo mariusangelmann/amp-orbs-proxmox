@@ -183,7 +183,7 @@ def route(state, method, path, p, raw):
         vm["config"].update({k: int(v) for k, v in p.items()})
         return None
     if method == "GET" and rest == "status/current":
-        qmp = "paused" if vm.get("paused") else vm["status"]
+        qmp = vm.get("qmp") or ("paused" if vm.get("paused") else vm["status"])
         return {"status": vm["status"], "qmpstatus": qmp, **({"lock": vm["lock"]} if vm["lock"] else {})}
     if method == "POST" and rest == "clone":
         def clone():
@@ -233,8 +233,11 @@ def route(state, method, path, p, raw):
             vm["lock"] = "suspended"
         return run(state, suspend)
     if method == "POST" and rest == "status/resume":
-        vm["paused"] = False
-        return task(state)
+        def resume():
+            check_lock()
+            vm["paused"] = False
+            vm["qmp"] = None
+        return run(state, resume)
     if method == "POST" and rest in ("status/shutdown", "status/stop"):
         def stop():
             check_lock()
