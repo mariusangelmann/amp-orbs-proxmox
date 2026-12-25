@@ -159,6 +159,8 @@ and `ORB_MEMORY_MB`). All provider settings are in
 | `ORB_CLONE` | `linked` | `full` copies the whole disk for each orb: slower, but independent of the template. |
 | `ORB_REQUIRE_FIREWALL` | `1` when isolated | Refuse orbs unless the host reports its orb firewall active since boot. |
 | `ORB_MAX_RUNNING` | `0` (no limit) | Refuse new orbs while this many run, to protect the host's RAM. |
+| `ORB_MAX_TOTAL` | `0` (no limit) | Refuse new orbs while this many exist, including paused ones. |
+| `ORB_MIN_FREE_GB` | `0` (no limit) | Refuse new orbs while a storage they use has less than this free. |
 | `ORB_CORES`, `ORB_MEMORY_MB` | template values | Size of new orbs. |
 | `ORB_TYPES` | none | Sizes for the provider's orb types, such as `small=2:4096,large=8:16384` (vCPUs:MB). See Orb types. |
 | `ORB_BALLOON_MB` | `ORB_MEMORY_MB` (no ballooning) | Lower it to let the host reclaim orb RAM. Orbs then boot with only this much, and Amp caps their commands to what they saw at boot. |
@@ -192,7 +194,10 @@ The default orb has 2 vCPUs, 4 GB RAM without ballooning, and a 32 GB thin disk.
   installs. Each hibernated orb also keeps a state file about as large as its RAM.
   The template is about 5 GB, and each project snapshot is a full copy. Archiving a
   thread keeps its orb; turn on **Idle Orb Cleanup** in the provider's **Edit** dialog
-  in Amp to have orbs of inactive threads deleted after 3 to 30 days.
+  in Amp to have orbs of inactive threads deleted after 3 to 30 days. Set
+  `ORB_MIN_FREE_GB` and `ORB_MAX_TOTAL` to refuse new orbs before the disk is full. They
+  do not stop existing orbs from resuming or growing, so for a hard limit put the orbs
+  on a storage of their own.
 - **Storage type:** any storage works. On directory storage such as `local`, disks are
   qcow2 so that linked clones work. ZFS or LVM-thin clones and snapshots are faster,
   but you don't need to switch.

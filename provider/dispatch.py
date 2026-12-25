@@ -102,6 +102,8 @@ class Config:
                 raise SystemExit(f"ORB_TYPES entry {item!r} is not name=cores:memory_mb")
             self.types[match[1]] = (match[2], match[3])
         self.max_running = int(env.get("ORB_MAX_RUNNING", "0"))
+        self.max_total = int(env.get("ORB_MAX_TOTAL", "0"))
+        self.min_free_gb = int(env.get("ORB_MIN_FREE_GB", "0"))
         # Set by install.sh for the isolated network: refuse orbs unless the
         # host reports its orb firewall rules loaded since its last boot.
         self.require_firewall = env.get("ORB_REQUIRE_FIREWALL") == "1"
@@ -368,10 +370,51 @@ class Orbs:
 
     # VM lifecycle helpers --------------------------------------------------
 
-    def allocate_and_clone(self, source, name, full, description):
+    def free_space(self, source):
+        """{storage: free GB} for the storages an orb cloned from source writes to."""
+        config = self.config(source)
+        disks = [
+            value for key, value in config.items()
+            if re.fullmatch(r"(scsi|virtio|sata|ide)\d+", key) and "media=cdrom" not in str(value)
+        ]
+        storages = {disk.split(":", 1)[0] for disk in disks}
+        if self.cfg.state_storage:
+            storages.add(self.cfg.state_storage)
+        if not storages:
+            raise RuntimeError(f"cannot tell which storage {source['name']} ({source['vmid']}) uses")
+        return {
+            storage: self.api.get(f"/nodes/{source['node']}/storage/{storage}/status")["avail"] / 2**30
+            for storage in sorted(storages)
+        }
+
+    def ensure_room(self, source):
+        """Refuse a new orb that could fill the host's disk.
+
+        Only new orbs are refused. Amp's Idle Orb Cleanup resumes an orb to save
+        its Git work before it deletes it, so refusing to resume orbs on a full
+        disk would also stop the cleanup that frees it.
+        """
+        if self.cfg.max_total:
+            total = sum(1 for vm in self.resources() if vm["name"].startswith(ORB_PREFIX))
+            if total >= self.cfg.max_total:
+                raise RuntimeError(
+                    f"{total} orbs exist, including paused ones (ORB_MAX_TOTAL={self.cfg.max_total}); "
+                    "delete a thread you no longer need, or turn on Idle Orb Cleanup in Amp"
+                )
+        if self.cfg.min_free_gb:
+            for storage, free in self.free_space(source).items():
+                if free < self.cfg.min_free_gb:
+                    raise RuntimeError(
+                        f"storage {storage} has {free:.1f} GB free (ORB_MIN_FREE_GB={self.cfg.min_free_gb}); "
+                        "free up space on the Proxmox host and try again"
+                    )
+
+    def allocate_and_clone(self, source, name, full, description, new_orb=False):
         # Read-only so the lock works no matter which user created the file.
         with os.fdopen(os.open(self.cfg.lock_file, os.O_RDONLY | os.O_CREAT, 0o644)) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if new_orb:  # under the lock, so parallel spawns cannot pass the limit together
+                self.ensure_room(source)
             used = {vm["vmid"] for vm in self.api.get("/cluster/resources", type="vm") or []}
             for vmid in range(self.cfg.vmid_min, self.cfg.vmid_max + 1):
                 if vmid in used:
@@ -482,6 +525,7 @@ class Orbs:
                 name,
                 full=self.cfg.clone_mode == "full",
                 description=describe(**{"orb-id": orb_id, "source": source["name"], "created": now_iso()}),
+                new_orb=True,
             )
             # Proxmox starts a VM with its balloon inflated to the minimum, and
             # `amp orb bootstrap` sizes the orb's workload cgroup from the RAM
@@ -646,6 +690,9 @@ class Orbs:
             log(f"WARNING: {warning}")
         base = self.base_template(None)
         log(f"pool {self.cfg.pool} OK; newest base template {base['name']} ({base['vmid']}) on {base['node']}")
+        if self.cfg.min_free_gb:
+            for storage, free in self.free_space(base).items():
+                log(f"storage {storage} has {free:.1f} GB free (ORB_MIN_FREE_GB={self.cfg.min_free_gb})")
 
 
 REQUIRED_POOL_PRIVS = {
