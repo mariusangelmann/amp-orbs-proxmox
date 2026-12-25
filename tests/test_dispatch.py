@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -126,6 +127,59 @@ class DispatchTest(unittest.TestCase):
         result = self.dispatch("spawn", orb_id="amp-T-3", ORB_TYPE="large", ORB_MEMORY_MB="8192")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.orbs()["orb-amp-t-3"]["config"]["memory"], 8192)
+
+    def test_max_total_counts_paused_orbs_and_only_blocks_new_ones(self):
+        limit = {"ORB_MAX_TOTAL": "2"}
+        for orb_id in ("amp-T-1", "amp-T-2"):
+            self.assertEqual(self.dispatch("spawn", orb_id=orb_id, **limit).returncode, 0)
+        self.assertEqual(self.dispatch("pause", orb_id="amp-T-1", **limit).returncode, 0)
+
+        result = self.dispatch("spawn", orb_id="amp-T-3", **limit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ORB_MAX_TOTAL=2", result.stdout)
+        self.assertEqual(len(self.orbs()), 2)
+
+        self.assertEqual(self.dispatch("spawn", orb_id="amp-T-1", **limit).returncode, 0)
+        self.assertEqual(self.dispatch("delete", orb_id="amp-T-2", **limit).returncode, 0)
+        self.assertEqual(self.dispatch("spawn", orb_id="amp-T-3", **limit).returncode, 0)
+
+    def test_parallel_spawns_cannot_pass_max_total_together(self):
+        with ThreadPoolExecutor(6) as pool:
+            results = list(pool.map(
+                lambda i: self.dispatch("spawn", orb_id=f"amp-T-{i}", ORB_MAX_TOTAL="2"), range(6)))
+        self.assertEqual(sum(r.returncode == 0 for r in results), 2)
+        self.assertEqual(len(self.orbs()), 2)
+
+    def test_low_disk_space_blocks_new_orbs_but_not_idle_cleanup(self):
+        limit = {"ORB_MIN_FREE_GB": "100"}
+        self.assertEqual(self.dispatch("spawn", **limit).returncode, 0)
+        self.assertEqual(self.dispatch("pause", **limit).returncode, 0)
+
+        self.state.free_gb["local"] = 99
+        result = self.dispatch("spawn", orb_id="amp-T-2", **limit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("storage local has 99.0 GB free", result.stdout)
+        self.assertEqual(list(self.orbs()), ["orb-amp-t-1"])
+
+        # Idle Orb Cleanup resumes an orb to save its Git work, then deletes it.
+        self.assertEqual(self.dispatch("spawn", **limit).returncode, 0)
+        self.assertEqual(self.dispatch("delete", **limit).returncode, 0)
+        self.assertEqual(self.orbs(), {})
+
+    def test_low_disk_space_checks_the_state_storage_and_fails_closed(self):
+        limit = {"ORB_MIN_FREE_GB": "100", "ORB_STATE_STORAGE": "state"}
+        result = self.dispatch("spawn", **limit)  # the token cannot read the storage
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Datastore.Audit", result.stdout)
+
+        self.state.free_gb["state"] = 50
+        result = self.dispatch("spawn", **limit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("storage state has 50.0 GB free", result.stdout)
+        self.assertEqual(self.orbs(), {})
+
+        self.state.free_gb["state"] = 100
+        self.assertEqual(self.dispatch("spawn", **limit).returncode, 0)
 
     def test_values_that_could_add_env_lines_are_refused(self):
         result = self.dispatch("spawn", AMP_URL="https://ampcode.com\nLD_PRELOAD=/tmp/x.so")

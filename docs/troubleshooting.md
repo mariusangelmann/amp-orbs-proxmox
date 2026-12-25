@@ -124,6 +124,10 @@ thread only pauses its orb; deleting the thread deletes it. Turn on **Idle Orb C
 in the provider's **Edit** dialog in Amp to delete the orbs of inactive threads, or set
 `ORB_PAUSE=shutdown` to stop saving RAM.
 
+To keep it from happening again, set `ORB_MIN_FREE_GB` and `ORB_MAX_TOTAL` in
+`provider.env`. New orbs are then refused with the reason in the provider log. Paused
+orbs still resume, because Idle Orb Cleanup has to resume an orb before it deletes it.
+
 ## The provider log says another provider is connected
 
 Amp expects one `amp orb provider` per token. Without a terminal, a new one logs the

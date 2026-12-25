@@ -26,6 +26,7 @@ class State:
         self.exec_log = []
         self.foreign_vmids = set()  # VMIDs that exist but are invisible to the token
         self.kernel = "7.0.14-24-pve"  # running kernel reported by /nodes/{node}/status
+        self.free_gb = {"local": 500}  # storage: free GB
         self.uptime = 3600  # seconds since the node booted
         self.pool_comment = "Amp orbs"  # host/host-status.sh writes the host status here
         self.task_ids = itertools.count(1)
@@ -43,7 +44,9 @@ class State:
             "description": description,
             "base": None,  # template vmid for linked clones
             "boots": 0,
-            "config": {"cores": 2, "memory": 4096, "balloon": 1024},
+            "config": {"cores": 2, "memory": 4096, "balloon": 1024,
+                       "scsi0": f"local:{vmid}/vm-{vmid}-disk-0.qcow2,size=32G",
+                       "ide2": "iso:cloudinit,media=cdrom"},
             "seq": next(self.clock),
         }
         return self.vms[vmid]
@@ -156,6 +159,10 @@ def route(state, method, path, p, raw):
     if parts[:2] == ["nodes", NODE] and parts[2] == "tasks":
         upid = urllib.parse.unquote(parts[3])
         return {"status": "stopped", "exitstatus": state.tasks[upid]}
+    if parts[:3] == ["nodes", NODE, "storage"] and parts[4:] == ["status"]:
+        if parts[3] not in state.free_gb:
+            raise ApiFailure(403, f"Permission check failed (/storage/{parts[3]}, Datastore.Audit)")
+        return {"avail": state.free_gb[parts[3]] * 2**30, "active": 1}
     if parts[:3] != ["nodes", NODE, "qemu"]:
         raise ApiFailure(501, f"not implemented: {method} {path}")
 
