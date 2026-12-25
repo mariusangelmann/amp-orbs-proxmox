@@ -46,6 +46,7 @@ class DispatchTest(unittest.TestCase):
                           description=f"managed-by: amp-orbs-proxmox\nimage: {IMAGE}")
         self.lock = tempfile.NamedTemporaryFile()
         self.addCleanup(self.lock.close)
+        self.addCleanup(Path(self.lock.name + ".hibernate").unlink, missing_ok=True)
 
     def dispatch(self, operation, orb_id="amp-T-1", **extra):
         env = {
@@ -194,6 +195,19 @@ class DispatchTest(unittest.TestCase):
         self.state.free_gb["local"] = 6
         self.assertEqual(self.dispatch("pause").returncode, 0)
         self.assertEqual(orb["lock"], "suspended")
+
+    def test_orbs_paused_at_once_cannot_fill_the_disk_together(self):
+        ids = [f"amp-T-{i}" for i in range(4)]
+        for orb_id in ids:
+            self.assertEqual(self.dispatch("spawn", orb_id=orb_id).returncode, 0)
+        self.state.free_gb["local"] = 11  # room for two orbs of 4 GB, plus 2 GB spare
+        self.state.suspend_seconds = 0.5
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda orb_id: self.dispatch("pause", orb_id=orb_id), ids))
+        self.assertEqual([r.returncode for r in results], [0] * 4)
+        self.assertEqual({vm["status"] for vm in self.orbs().values()}, {"stopped"})
+        self.assertEqual(sum(vm["lock"] == "suspended" for vm in self.orbs().values()), 2)
+        self.assertGreaterEqual(self.state.free_gb["local"], 2)
 
     def test_pause_checks_the_state_storage_and_hibernates_if_it_cannot(self):
         self.assertEqual(self.dispatch("spawn").returncode, 0)

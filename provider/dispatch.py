@@ -411,6 +411,21 @@ class Orbs:
                 return False
         return True
 
+    def hibernate_if_room(self, vm):
+        """Hibernate the VM, or return False if its RAM may not fit.
+
+        Amp pauses several orbs at once. One at a time, each sees the space the
+        ones before it used. The lock is not the clone lock, so spawns go on.
+        """
+        path = self.cfg.lock_file + ".hibernate"
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_CREAT, 0o644)) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not self.room_to_hibernate(vm):
+                return False
+            log(f"hibernating {vm['name']} ({vm['vmid']})")
+            self.hibernate(vm)
+            return True
+
     def ensure_not_stuck(self, vm, state):
         if state.get("lock") == "suspending":
             raise RuntimeError(
@@ -611,10 +626,7 @@ class Orbs:
         self.ensure_not_stuck(vm, state)
         if state.get("status") != "running":
             log(f"{name} ({vm['vmid']}) is already {'hibernated' if self.is_hibernated(vm) else 'stopped'}")
-        elif self.cfg.pause_mode == "hibernate" and self.room_to_hibernate(vm):
-            log(f"hibernating {name} ({vm['vmid']})")
-            self.hibernate(vm)
-        else:
+        elif self.cfg.pause_mode != "hibernate" or not self.hibernate_if_room(vm):
             log(f"shutting down {name} ({vm['vmid']})")
             self.shutdown(vm)
 
